@@ -31,12 +31,24 @@ pub enum H8pmsError {
     Decode(String),
 }
 
+/// The header a service caller uses to name the tenant it is acting for.
+///
+/// The platform tenancy contract: `x-sentin8-env-id` is replaced by the TLS
+/// context middleware from the Host mapping (the platform-plane host maps to
+/// the SYSTEM env), so a caller on a tenant's behalf must name the tenant
+/// explicitly on this header - the same one func, storage, cron and the CLI
+/// lane read.
+pub const TARGET_ENV_HEADER: &str = "x-sentin8-target-env-id";
+
 #[derive(Clone)]
 pub struct H8pmsClient {
     base_url: String,
     /// Static bearer token (empty on the certificate path - no
     /// Authorization header is sent when it is empty).
     auth_token: Arc<String>,
+    /// The tenant this client is acting for, when the calling service knows
+    /// it. Attached to every call as `x-sentin8-target-env-id`.
+    tenant_env: Option<Uuid>,
     /// The presenting transport: a certificate-configured client on the
     /// workload path, a plain correlation-propagating client otherwise.
     http: Sentin8HttpClient,
@@ -50,8 +62,21 @@ impl H8pmsClient {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             auth_token: Arc::new(auth_token.into()),
+            tenant_env: None,
             http: Sentin8HttpClient::new(),
         }
+    }
+
+    /// A copy of this client that names the tenant every call is for.
+    ///
+    /// The tenant is DATA on the request: the platform tenancy contract
+    /// attaches it as `x-sentin8-target-env-id` so the receiving PMS resolves
+    /// the tenant from the request rather than from the platform-plane host.
+    #[must_use]
+    pub fn for_tenant(&self, env_id: Uuid) -> Self {
+        let mut c = self.clone();
+        c.tenant_env = Some(env_id);
+        c
     }
 
     /// Build a certificate-presenting client for service-to-service calls
@@ -91,6 +116,7 @@ impl H8pmsClient {
         Ok(Self {
             base_url: pms_url.trim_end_matches('/').to_string(),
             auth_token: Arc::new(String::new()),
+            tenant_env: None,
             http: Sentin8HttpClient::from_client(client),
         })
     }
@@ -115,9 +141,24 @@ impl H8pmsClient {
         Ok(Some(headers))
     }
 
+    /// The tenant header for the request (`x-sentin8-target-env-id`), when the
+    /// calling service named a tenant.
+    fn tenant_headers(&self) -> Option<reqwest::header::HeaderMap> {
+        let env_id = self.tenant_env?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::HeaderName::from_static(TARGET_ENV_HEADER),
+            reqwest::header::HeaderValue::from_str(&env_id.to_string()).ok()?,
+        );
+        Some(headers)
+    }
+
     async fn get_json(&self, path: &str) -> Result<serde_json::Value, H8pmsError> {
         let mut req = self.http.get(self.url(path));
         if let Some(headers) = self.auth_headers()? {
+            req = req.headers(headers);
+        }
+        if let Some(headers) = self.tenant_headers() {
             req = req.headers(headers);
         }
         let resp = req
@@ -141,6 +182,9 @@ impl H8pmsClient {
         if let Some(headers) = self.auth_headers()? {
             req = req.headers(headers);
         }
+        if let Some(headers) = self.tenant_headers() {
+            req = req.headers(headers);
+        }
         let resp = req
             .json(body)
             .send()
@@ -161,6 +205,9 @@ impl H8pmsClient {
     ) -> Result<serde_json::Value, H8pmsError> {
         let mut req = self.http.put(self.url(path));
         if let Some(headers) = self.auth_headers()? {
+            req = req.headers(headers);
+        }
+        if let Some(headers) = self.tenant_headers() {
             req = req.headers(headers);
         }
         let resp = req
