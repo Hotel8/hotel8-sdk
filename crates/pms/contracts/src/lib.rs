@@ -3141,7 +3141,7 @@ fn default_open() -> String {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Tests - contract round-trips + wire format (H8T-2)
+// Tests - contract round-trips + wire format
 //
 // These tests pin the JSON wire format of every status enum to the exact
 // `CREATE TYPE hotel8.pms_* AS ENUM (...)` labels in services/pms/sql/init.sql
